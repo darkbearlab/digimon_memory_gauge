@@ -1,0 +1,264 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <meta name="theme-color" content="#111111">
+    <title>Digimon Memory Gauge</title>
+    
+    <link rel="manifest" href="manifest.json">
+    <link rel="apple-touch-icon" href="icon-192.png">
+
+    <style>
+        /* --- 基礎設定 --- */
+        body {
+            margin: 0;
+            background-color: #111;
+            color: white;
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            overflow: hidden;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            height: 100vh;
+            user-select: none; 
+            -webkit-tap-highlight-color: transparent;
+        }
+
+        .gauge-container {
+            position: relative;
+            width: 100%;
+            height: 100vh;
+            overflow: hidden;
+        }
+
+        /* 光暈層 */
+        .glow-overlay {
+            position: absolute;
+            top: 0; left: 0; right: 0; bottom: 0;
+            opacity: 0;
+            pointer-events: none;
+            transition: background 0.3s ease, opacity 0.3s ease;
+            z-index: 1;
+        }
+
+        /* --- 中間選取框 --- */
+        .center-frame {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            width: calc(100% - 40px);
+            height: 80px; 
+            border: 3px solid #ffcc00;
+            border-radius: 12px;
+            box-shadow: 
+                0 0 15px rgba(255, 204, 0, 0.6), 
+                inset 0 0 15px rgba(255, 204, 0, 0.2);
+            box-sizing: border-box;
+            z-index: 10;
+            pointer-events: none;
+        }
+
+        /* --- 滾動條 --- */
+        .scroll-strip {
+            position: relative;
+            z-index: 5;
+            height: 100%;
+            overflow-y: scroll;
+            scroll-snap-type: y mandatory;
+            scrollbar-width: none;
+            padding-top: calc(50vh - 40px);
+            padding-bottom: calc(50vh - 40px);
+            box-sizing: border-box;
+            cursor: grab; 
+        }
+        
+        .scroll-strip:active { cursor: grabbing; }
+        .scroll-strip::-webkit-scrollbar { display: none; }
+
+        /* --- 刻度樣式 --- */
+        .mark-row {
+            height: 80px;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            padding: 0 50px;
+            font-size: 2.2rem;
+            font-weight: bold;
+            color: #777; 
+            scroll-snap-align: center;
+            position: relative;
+            transition: all 0.2s ease;
+        }
+
+        .num {
+            width: 80px; 
+            text-align: center;
+            display: block;
+        }
+
+        /* 左側數字 (給對手看) 旋轉 180度 */
+        .mark-row .num:first-child { transform: rotate(180deg); }
+
+        /* 選中樣式 */
+        .mark-row.active {
+            color: #fff;
+            text-shadow: 0 0 20px rgba(255, 255, 255, 1);
+            font-size: 3.2rem;
+            z-index: 6;
+        }
+
+        .mark-line {
+            position: absolute;
+            left: 50%;
+            transform: translateX(-50%);
+            width: 20px;
+            height: 2px;
+            background-color: #555;
+        }
+        
+        .mark-row.active .mark-line {
+             background-color: #fff;
+             box-shadow: 0 0 10px #fff;
+             width: 40px;
+        }
+    </style>
+</head>
+<body>
+
+    <div class="gauge-container" id="container">
+        <div class="glow-overlay" id="glow"></div>
+        <div class="center-frame"></div>
+        <div class="scroll-strip" id="scroller"></div>
+    </div>
+
+    <script>
+        // PWA 註冊
+        if ('serviceWorker' in navigator) {
+            window.addEventListener('load', () => {
+                navigator.serviceWorker.register('./sw.js').catch(e => console.log(e));
+            });
+        }
+
+        const scroller = document.getElementById('scroller');
+        const glow = document.getElementById('glow');
+        const maxMemory = 10;
+        const rowHeight = 80;
+
+        // --- 核心修改：左右數值正負相反 ---
+        function renderGauge() {
+            let html = '';
+            
+            // --- 0 的上面 (我方回合) ---
+            // 右側(我看): 10 ... 1 (正)
+            // 左側(對手看): -10 ... -1 (負)
+            for (let i = maxMemory; i >= 1; i--) {
+                // 參數順序: 左邊文字(對手), 右邊文字(我), 樣式Class, 邏輯數值
+                html += createRow(`-${i}`, i, 'side-my-turn', i); 
+            }
+
+            // --- 中間 0 ---
+            html += createRow(0, 0, 'neutral', 0);
+
+            // --- 0 的下面 (對手回合) ---
+            // 右側(我看): -1 ... -10 (負)
+            // 左側(對手看): 1 ... 10 (正，因為輪到他了)
+            for (let i = 1; i <= maxMemory; i++) {
+                html += createRow(i, `-${i}`, 'side-opponent-turn', -i); 
+            }
+
+            scroller.innerHTML = html;
+        }
+
+        // 修改函數：接受 leftText 和 rightText 兩個不同的顯示文字
+        function createRow(leftText, rightText, sideClass, logicValue) {
+            return `
+                <div class="mark-row" data-val="${logicValue}" data-side="${sideClass}">
+                    <div class="num">${leftText}</div>
+                    <div class="mark-line"></div>
+                    <div class="num">${rightText}</div>
+                </div>`;
+        }
+
+        renderGauge();
+
+        const rows = document.querySelectorAll('.mark-row');
+
+        // --- 滾動邏輯 ---
+        function handleScroll() {
+            const centerPosition = scroller.scrollTop + (scroller.clientHeight / 2);
+            let closestRow = null;
+            let minDistance = Infinity;
+
+            rows.forEach((row) => {
+                const rowCenter = row.offsetTop + (rowHeight / 2);
+                const distance = Math.abs(centerPosition - rowCenter);
+
+                if (distance < minDistance) {
+                    minDistance = distance;
+                    closestRow = row;
+                }
+                row.classList.remove('active');
+            });
+
+            if (closestRow) {
+                closestRow.classList.add('active');
+                updateInterface(closestRow);
+            }
+        }
+
+        scroller.addEventListener('scroll', handleScroll);
+
+        function updateInterface(row) {
+            const side = row.dataset.side;
+            glow.style.opacity = '1';
+
+            if (side === 'side-my-turn') {
+                // 我方回合：我這邊(下方)亮藍光
+                glow.style.background = 'linear-gradient(to top, rgba(0, 80, 255, 0.9) 0%, rgba(0, 120, 255, 0.3) 60%, transparent 100%)';
+            
+            } else if (side === 'side-opponent-turn') {
+                // 對手回合：對手那邊(上方)亮紅光
+                glow.style.background = 'linear-gradient(to bottom, rgba(255, 20, 20, 0.9) 0%, rgba(255, 50, 50, 0.3) 60%, transparent 100%)';
+            
+            } else {
+                glow.style.opacity = '0'; 
+            }
+        }
+
+        // --- 滑鼠拖曳 ---
+        let isDown = false;
+        let startY;
+        let scrollTop;
+
+        scroller.addEventListener('mousedown', (e) => {
+            isDown = true;
+            startY = e.pageY - scroller.offsetTop;
+            scrollTop = scroller.scrollTop;
+            scroller.style.scrollBehavior = 'auto'; 
+        });
+        scroller.addEventListener('mouseleave', () => { isDown = false; scroller.style.scrollBehavior = ''; });
+        scroller.addEventListener('mouseup', () => { isDown = false; scroller.style.scrollBehavior = ''; });
+        scroller.addEventListener('mousemove', (e) => {
+            if (!isDown) return;
+            e.preventDefault();
+            const y = e.pageY - scroller.offsetTop;
+            const walk = (y - startY) * 1.5;
+            scroller.scrollTop = scrollTop - walk;
+        });
+
+        // --- 初始化位置 ---
+        window.onload = () => {
+            setTimeout(() => {
+                const zeroRow = document.querySelector('.mark-row[data-val="0"]');
+                if (zeroRow) {
+                    const targetScroll = zeroRow.offsetTop - (scroller.clientHeight / 2) + (rowHeight / 2);
+                    scroller.scrollTo({ top: targetScroll, behavior: 'auto' });
+                    handleScroll(); 
+                }
+            }, 50);
+        };
+    </script>
+</body>
+</html>
